@@ -1,79 +1,110 @@
 # RSSDownload
 
-一个面向 [Mikan Project](https://mikanani.me/) 的自托管 RSS 自动下载工具。
+RSSDownload 是一款面向 [蜜柑计划（Mikan Project）](https://mikanani.me/) 的自托管追番工具。
+添加 MyBangumi RSS 后，RSSDownload 默认每 10 分钟检查一次更新，自动获取新条目的种子并交给 aria2 下载。
 
-添加 MyBangumi RSS 后，RSSDownload 会持续发现新条目、获取种子并提交给
-aria2。订阅、下载进度和异常处理都可以在浏览器中完成，适合希望把追番下载
-流程放到 NAS、家用服务器或个人主机上长期运行的用户。
+[Docker Compose 部署](#docker-compose-部署) · [首次使用](#首次使用) · [从源码运行](#从源码运行) · [运行配置](#常用运行配置) · [更新日志](CHANGELOG.md)
 
-> RSSDownload 负责订阅与任务管理，实际文件下载由独立运行的 aria2 完成。
+![运行概览，显示订阅数量、最近发现的条目、下载状态和上次检查时间](docs/screenshots/dashboard.png)
 
-## 功能亮点
+截图中的发布标题、发布时间和文件大小来自[蜜柑计划公开 RSS](https://mikanani.me/RSS/Classic)。订阅配置、检查时间和下载进度为演示数据。
 
-- **自动追踪更新**：定时检查 Mikan MyBangumi RSS，也可以随时手动同步。
-- **安全的首次同步**：默认只记录已有条目，不会一上来下载整个历史列表；也可
-  选择立即下载当前条目。
-- **aria2 自动下载**：自动获取种子并提交任务，实时展示等待、下载、暂停、完成
-  和失败状态。
-- **可视化管理**：通过 WebUI 查看运行概览，搜索和筛选条目，手动下载、暂停、
-  继续或重试任务。
-- **灵活的下载目录**：支持全局下载目录，也可以为每条订阅指定独立目录。
-- **可配置做种策略**：可按做种时间或分享率停止，也可沿用 aria2 自身配置。
-- **订阅生命周期管理**：支持启停、归档和恢复，历史条目与下载记录会继续保留。
-- **网络代理**：获取 RSS 和种子时可使用 HTTP(S) 或 SOCKS5 代理。
-- **本地保存数据**：配置、订阅和历史记录均保存在自己的数据目录中，方便迁移
-  与备份。
+- **只追新集**。首次同步默认仅记录已有条目。想补看时，可以手动下载指定条目，也可以选择下载 RSS 中的全部当前条目。
+- **按订阅管理下载目录**。每条订阅都可以单独指定目录、暂停同步或归档。归档后保留历史记录和已下载文件。
+- **在浏览器中管理任务**。按订阅和状态筛选条目，查看进度、暂停或继续下载，重新提交失败的任务。
+- **配置网络和做种策略**。可为 RSS 和种子请求设置 HTTP(S) 或 SOCKS5 代理，按时间或分享率限制做种。
+
+<details>
+<summary>查看订阅管理和下载进度截图</summary>
+
+### 订阅管理
+
+![订阅管理，显示各订阅的下载目录、上次检查时间和启用开关](docs/screenshots/subscriptions.png)
+
+### 条目与下载
+
+![条目与下载，显示各集大小、识别结果、下载进度和任务操作](docs/screenshots/items.png)
+
+</details>
 
 ## Docker Compose 部署
 
-推荐在 Linux 主机上使用 Docker Engine 和 Docker Compose v2 部署。Compose 会
-同时启动 RSSDownload 和 `superng6/aria2:a2b-latest`：
+推荐在 Linux 主机上使用 Docker Engine 和 Docker Compose v2。
+仓库中的 [docker-compose.yml](docker-compose.yml) 会同时启动 RSSDownload 和
+`superng6/aria2:a2b-latest`，无需另装 aria2。
+
+> [!IMPORTANT]
+> 默认的 A2B 模式需要 `NET_ADMIN` 权限和只读挂载的 `/lib/modules`，不适用于 rootless Docker 或 Docker Desktop。
+> 默认端口映射将 Web 服务发布到宿主机的所有网络接口。仅需本机访问时，将端口映射改为 `127.0.0.1:${RSSDOWNLOAD_PORT:-8080}:8080`。
+
+### 1. 准备配置
 
 ```bash
+git clone https://github.com/Rehtt/rssdownload.git
+cd rssdownload
 cp .env.example .env
 ```
 
-编辑 `.env`，至少填写两个不同的强密码：
+编辑 `.env`，为以下两项设置不同的强密码。
 
-```dotenv
-RSSDOWNLOAD_ADMIN_PASSWORD=replace-with-a-strong-admin-password
-ARIA2_RPC_SECRET=replace-with-a-different-aria2-secret
-```
+| 变量 | 用途 |
+| --- | --- |
+| `RSSDOWNLOAD_ADMIN_PASSWORD` | 首次登录 Web 界面的管理员密码，至少 8 个字符 |
+| `ARIA2_RPC_SECRET` | RSSDownload 连接 aria2 时使用的密钥 |
 
-如果希望下载文件由当前宿主机用户管理，同时把 `.env` 中的 `PUID` 和 `PGID`
-分别改为 `id -u`、`id -g` 的输出。然后启动服务：
+如需让下载文件归当前宿主机用户所有，将 `PUID` 和 `PGID` 分别设为 `id -u` 和 `id -g` 的输出。
+可通过 `RSSDOWNLOAD_PORT` 和 `ARIA2_BT_PORT` 调整 Web 和 BT 端口。aria2 RPC 仅在 Compose 内部网络开放。
+
+### 2. 启动服务
 
 ```bash
 mkdir -p data/aria2 downloads
 docker compose up -d
 ```
 
-打开 <http://127.0.0.1:8080>，登录后进入“系统设置”并填写：
+在宿主机上打开 <http://127.0.0.1:8080>，使用默认用户名 `admin` 和刚设置的管理员密码登录。
+如果部署在 NAS 上，请将 `127.0.0.1` 换成 NAS 的局域网地址。
 
-- aria2 JSON-RPC 地址：`http://aria2:6800/jsonrpc`
-- aria2 RPC Secret：`.env` 中的 `ARIA2_RPC_SECRET`
-- 默认下载目录：`/downloads`
+## 首次使用
 
-aria2 RPC 端口只对 Compose 内部网络开放；RSSDownload Web 端口和 aria2 BT
-TCP/UDP 端口可以通过 `.env` 调整。A2B 模式需要 `NET_ADMIN` 能力和只读的
-`/lib/modules` 挂载，因此该 Compose 配置面向 Linux 主机，不适用于 rootless
-Docker 或 Docker Desktop。
+### 1. 连接 aria2
 
-数据默认保存在以下位置：
+在「设置」中按部署方式填写以下选项，点击「测试 aria2」，连接成功后点击「保存设置」。
 
-- RSSDownload 数据库：Docker 命名卷 `rssdownload-data`
-- aria2 配置：`./data/aria2`
-- 下载文件：`./downloads`
+| 设置 | 使用仓库提供的 Compose | 两个服务都直接运行在本机 |
+| --- | --- | --- |
+| aria2 JSON-RPC 地址 | `http://aria2:6800/jsonrpc` | `http://127.0.0.1:6800/jsonrpc` |
+| RPC Secret | `.env` 中的 `ARIA2_RPC_SECRET` | aria2 的 `--rpc-secret` |
+| 默认下载目录 | `/downloads`，对应宿主机的 `./downloads` | aria2 可写的目录，留空沿用 aria2 配置 |
 
-更新稳定版镜像并重建容器：
+下载目录以 **aria2 所在的环境** 为准。例如，使用 Compose 时将某条订阅的目录设为
+`/downloads/Fall`，文件就会保存到宿主机的 `./downloads/Fall`。
 
-```bash
-docker compose pull
-docker compose up -d
-```
+### 2. 添加 MyBangumi 订阅
 
-停止 RSSDownload 后，可以使用标准 Docker volume 工具备份或恢复
-`rssdownload-data`；aria2 配置和下载文件直接备份对应的宿主机目录即可。
+1. 登录蜜柑计划，复制个人 RSS 地址，格式为 `https://mikanani.me/RSS/MyBangumi?token=...`。请勿公开其中的 token。
+2. 进入「订阅管理」，点击「添加订阅」，粘贴地址。按需填写显示名称和下载目录。
+3. 选择首次同步方式，点击「添加并同步」。
+
+| 首次同步方式 | 当前 RSS 中已有的条目 | 后续新条目 |
+| --- | --- | --- |
+| 仅建立基线（默认） | 只记录，可手动下载 | 自动下载 |
+| 下载当前条目 | 将所有有效条目加入下载队列 | 自动下载 |
+
+修改已有订阅的 RSS 地址后，系统会为新地址重新建立基线。
+
+### 3. 查看下载进度
+
+在「概览」查看最近发现的条目和调度状态。在「条目与下载」中点击标题查看任务详情和错误信息。
+如果首次同步后条目显示「未请求」，且你选择了「仅建立基线」，这是正常现象。点击「手动下载」即可下载指定条目。
+
+### 做种策略如何生效？
+
+- 做种时间以分钟为单位，支持小数；`0` 表示下载完成后不做种。
+- 做种比例 `0` 表示不按分享率停止；同时设置时间和比例时，任一条件先满足即
+  停止做种。
+- 任一设置留空时，RSSDownload 不向 aria2 覆盖该选项。设置只影响之后提交给
+  aria2 的任务，不会修改已经存在的任务。
 
 ## 从源码运行
 
@@ -116,37 +147,7 @@ RSSDOWNLOAD_ADMIN_PASSWORD='change-me-now' ./dist/rssdownload
 打开 <http://127.0.0.1:8080>，使用用户名 `admin` 和刚刚设置的密码登录。
 管理员创建成功后，后续启动直接运行 `./dist/rssdownload` 即可。
 
-默认情况下：
-
-- 服务仅监听本机的 `127.0.0.1:8080`；
-- 数据保存在 `./data`；
-- RSS 每 10 分钟检查一次。
-
-## 首次使用
-
-1. 进入“系统设置”，填写 aria2 JSON-RPC 地址和 RPC Secret，然后点击
-   “测试 aria2”。本机默认地址为 `http://127.0.0.1:6800/jsonrpc`。
-2. 根据需要设置默认下载目录、做种策略、轮询间隔和网络代理，并保存设置。
-3. 从 Mikan 获取形如
-   `https://mikanani.me/RSS/MyBangumi?token=...` 的个人 RSS 地址，在“订阅管理”
-   中添加订阅。
-4. 在“运行概览”和“条目与下载”中查看新条目、下载进度或错误信息。
-
-### 首次同步怎么选？
-
-- **仅建立基线（默认）**：记录当前已有条目，之后只自动下载新发现的内容。
-- **下载当前条目**：首次同步时，也将 RSS 中当前有效的条目加入下载队列。
-
-修改已有订阅的 RSS 地址后，新地址同样会先建立安全基线，避免误下载大量历史
-内容。
-
-### 做种策略如何生效？
-
-- 做种时间以分钟为单位，支持小数；`0` 表示下载完成后不做种。
-- 做种比例 `0` 表示不按分享率停止；同时设置时间和比例时，任一条件先满足即
-  停止做种。
-- 任一设置留空时，RSSDownload 不向 aria2 覆盖该选项。设置只影响之后提交给
-  aria2 的任务，不会修改已经存在的任务。
+默认数据目录为 `./data`。登录后按[首次使用](#首次使用)一节中的本机配置连接 aria2。
 
 ## 常用运行配置
 
@@ -216,14 +217,34 @@ RSSDOWNLOAD_ADMIN_PASSWORD='new-password' \
 
 密码重置后，已有登录会话会全部失效。
 
-### 备份与恢复
+## 更新与备份
+
+### Docker Compose
+
+在项目目录中执行以下命令，拉取最新稳定版镜像并重建容器。
+
+```bash
+docker compose pull
+docker compose up -d
+```
+
+备份前执行 `docker compose stop`，分别备份以下数据。恢复时将数据放回对应位置，再执行 `docker compose up -d`。
+
+| 内容 | 存储位置 |
+| --- | --- |
+| RSSDownload 配置、订阅和历史记录 | Docker 命名卷 `rssdownload-data` |
+| aria2 配置 | `./data/aria2` |
+| 下载文件 | `./downloads` |
+| 部署参数和密钥 | `.env`，请妥善保管 |
+
+### 直接运行可执行文件
 
 停止 RSSDownload 后，复制整个数据目录即可完成备份；恢复时将数据目录放回原位
 再启动程序。aria2 下载的文件不在此数据目录中，需要按自己的下载目录单独备份。
 
 ## 公网访问建议
 
-RSSDownload 默认只允许本机访问。如果需要通过局域网或公网使用，建议放在 HTTPS
+直接运行可执行文件时，RSSDownload 默认只监听本机回环地址。使用仓库提供的 Compose 时，Web 端口默认发布到宿主机的所有网络接口。如果需要通过局域网或公网使用，建议放在 HTTPS
 反向代理之后，并设置 `RSSDOWNLOAD_COOKIE_SECURE=true`。不要将未加密、无访问
 控制的管理页面直接暴露到公网。
 
@@ -235,7 +256,7 @@ RSSDownload 默认只允许本机访问。如果需要通过局域网或公网�
 ## 当前边界
 
 - 目前仅支持 Mikan MyBangumi RSS 地址。
-- 需要自行安装和运行 aria2，RSSDownload 不包含下载引擎。
+- 实际下载由独立的 aria2 服务完成。使用仓库提供的 Compose 时会一并启动该服务。
 - 不负责解析番剧名、集数、字幕组或画质，也不负责文件改名和媒体库整理。
 - 归档订阅不会删除 aria2 任务或已下载文件。
 - 当前为单管理员模式。
